@@ -5,10 +5,10 @@ const RULER_WIDTH = 16, RULER_GAP = 0;  // the track's width, and the space betw
 // The ruler has two bands. Left of the track, in the 15 px between the files and the track (pr-watch's layout; the track's overflow is visible): the marks of
 // the changes, from CHANGE_X, CHANGE_W px wide, and of the matches over them, MATCH_W px wide from CHANGE_X. In the track: the thread marks, from THREAD_X, THREAD_W px wide, then the thumb (THUMB_W px
 // at the right edge). So a thread's mark is beside the thumb.
-// A thread's mark is a bar of FLAT_H px at its line's place while its card is not in the view. While its card is in the view the mark is a box: the card's part
-// of the view at the thumb's scale, beside the thumb's part for it (update), when BOX_MIN px or more of it show. One sign for a thread: the bar opens into the
+// A folded thread's mark is a bar of FLAT_H px at its line's place. An open thread's mark is a box: the whole card at the thumb's scale, from the bar's place,
+// with the card's part that is in the view in the bar's colour and the rest faint (update). One sign for a thread: the bar opens into the
 // box. A draft's mark: a pencil in a square of DRAFT_SIZE px, at the middle of the band. The thumb's hit area starts at THUMB_X, over the change marks
-const CHANGE_X = -14, CHANGE_W = 13, MATCH_W = 8, THREAD_X = 2, THREAD_W = 9, FLAT_H = 3, BOX_MIN = FLAT_H, DRAFT_SIZE = 9, THUMB_X = -13;  // BOX_MIN: the smallest box is as high as a bar
+const CHANGE_X = -14, CHANGE_W = 13, MATCH_W = 8, THREAD_X = 2, THREAD_W = 9, FLAT_H = 3, OPEN_MIN = 8, DRAFT_SIZE = 9, THUMB_X = -13;  // OPEN_MIN: a card of this height or more is an open thread (a folded one is a line of 1 px)
 // The thumb (the part in view) is a bar of THUMB_W px at the track's right edge. Its length is constant: the view's height at the track's scale, which is the length of a
 // view that holds only code rows (a length that followed the wraps and the thread cards in the view drew the eye). The thumb has one colour: the view's cards
 // show beside it, as the boxes of their thread marks (it was a picture of the view: a part for each card, and a paler colour for wrapped lines). The thumb's top is at the track place of the view's first row. A card or a wrap has no height on
@@ -316,7 +316,7 @@ export class OverviewRuler<LAnnotation, Caret> {
 		if (!this.host) this.setup(viewer);
 	}
 
-	update(viewer: CodeViewLocalManagerContext<LAnnotation, Caret>, search?: { version: number; keys(id: string): ReadonlySet<string> | undefined }, sticky?: { pinnedRowsTop(scrollTop: number): number | undefined }) {
+	update(viewer: CodeViewLocalManagerContext<LAnnotation, Caret>, search?: { version: number; keys(id: string): ReadonlySet<string> | undefined }, sticky?: { pinnedRowsTop(scrollTop: number): number | undefined; stackBottomFor(scrollTop: number, cardEnd: number): number | undefined }) {
 		this.sync(viewer);
 		if (!this.host) return;
 		this.viewer = viewer;  // the context of this render: a click reads its items, and CodeView can replace the items array after setup
@@ -476,28 +476,28 @@ export class OverviewRuler<LAnnotation, Caret> {
 			if (this.track) this.track.dataset.rulerNow = "";
 		}
 		this.estView = [estStart, estEnd];
-		// The view at the thumb's scale (at): from the thumb's top (after the rows that stick there), a place of the view is at its distance from the view's top
-		// times the thumb's length over the view's height. A box takes its length from it
-		const thumbEnd = thumbY + thumbHeight, perPx = thumbHeight / height, pictureTop = thumbY + (estScroll - estStart) * perPx;
-		const at = (y: number) => Math.min(thumbEnd, Math.max(thumbY, pictureTop + (y - scrollTop) * perPx));
-		// A thread's card in the view (the annotation rows of a thread mark) has a box in the thread band, when BOX_MIN px or more of it show: the thread's bar
-		// opens into the box, and the bar is not drawn then. A box starts at its own bar's place and is as long as the card's part of the view at the thumb's
-		// scale: it grows and shrinks from the bar, and no mark changes place. The boxes of two cards on near lines overlap (the fill is pale, so the overlap shows).
-		// A box has a darker part from its top: the share of the card that is above the view (read). While the view goes through a card, the thumb does not move
-		// (a card has no height on the track), and in a card taller than the view the box keeps its length: the darker part is then the thing that follows the scroll.
-		// under: for the first card of the view, its rows that are under the context rows stuck at the view's top. While the scroll goes through those rows they
-		// stay, and the card moves up under them: the scroll's place is then after the thumb's start by that height (estScroll - estStart, 1:1 for code rows)
-		const boxes: [y: number, end: number, read: number][] = [], open = new Set<string>();
-		let under = Math.max(0, estScroll - estStart);
+		const thumbEnd = thumbY + thumbHeight;
+		// An open thread (a card of OPEN_MIN px or more; a folded one is a line of 1 px) has a box in the thread band in place of its bar: the bar opens into the
+		// box. The box starts at the bar's place and is as long as the whole card at the thumb's scale (the track's end cuts it: a box never moves from its bar), a
+		// bar's height at least: its length changes only when the card's height does (the user, 2026-11-27: "if i open a thread, the total heeight of seen+usneen
+		// should never chang"). So an open thread out of the view keeps its box, all faint. The boxes of two cards on near lines overlap: each starts at its bar.
+		// A box has three parts at that scale: the card's part above the view (above), its part in the view, and its part under the view's end (below). The
+		// first and the last are fainter. While the view goes through a card, the thumb does not move (a card has no height on the track): the middle part is
+		// then the thing that follows the scroll.
+		// The view starts under the things that stick at its top (cover): the file's header, and the context rows of the card while they stick (stackBottomFor).
+		// A card's part under them is above the view (the user, 2026-11-27: "above the fold should count from the hidden under the code context")
+		const boxes: [y: number, end: number, above: number, below: number, whole: number][] = [], open = new Set<string>();  // above, below, whole: px of the card
+		const headerOffset = viewer.getStickyHeaderOffset(), cardScale = this.thumbLength / height;  // the thumb's whole length: the same scale at every scroll
 		if (extent > height) for (const e of entries) {
-			if (e.measTop >= scrollTop + height) break;
-			if (e.record.type !== "diff" || e.measTop + e.measHeight <= scrollTop) continue;
-			for (const part of e.record.instance.getOverviewExtras(scrollTop - e.measTop, scrollTop + height - e.measTop)) {
-				if (part.row == null) continue;
-				const key = `${e.record.item.id}\n${part.row}`, place = this.places.get(key), length = at(e.measTop + part.top + part.height) - at(e.measTop + part.top);
-				if (place == null || length < BOX_MIN) continue;
-				boxes.push([place - FLAT_H / 2, Math.min(trackHeight, place - FLAT_H / 2 + length), part.whole > 0 ? Math.min(1, (part.above + under) / part.whole) : 0]);
-				under = 0;
+			if (e.record.type !== "diff") continue;
+			for (const card of e.record.instance.getOverviewCards()) {
+				const key = `${e.record.item.id}\n${card.row}`, place = this.places.get(key);
+				if (place == null || card.height < OPEN_MIN) continue;
+				const y = Math.min(place - FLAT_H / 2, trackHeight - FLAT_H), length = Math.max(FLAT_H, Math.min(trackHeight - y, card.height * cardScale));
+				const cardTop = e.measTop + card.top, cardEnd = cardTop + card.height;
+				const cover = Math.max(e.measTop < scrollTop ? headerOffset : 0, sticky?.stackBottomFor(scrollTop, cardEnd) ?? 0);
+				const above = Math.min(card.height, Math.max(0, scrollTop + cover - cardTop)), below = Math.min(card.height - above, Math.max(0, cardEnd - scrollTop - height));
+				boxes.push([y, y + length, above, below, card.height]);
 				open.add(key);
 			}
 		}
@@ -506,7 +506,7 @@ export class OverviewRuler<LAnnotation, Caret> {
 			this.flatsKey = openKey;
 			this.paths![4].setAttribute("d", this.flats.filter(flat => !open.has(flat.key)).map(({ cy }) => `M${THREAD_X} ${cy - FLAT_H / 2}h${THREAD_W}v${FLAT_H}h-${THREAD_W}z`).join(""));
 		}
-		const key = `${thumbY} ${thumbEnd}|${boxes.map(([y, end, read]) => `${y.toFixed(2)} ${end.toFixed(2)} ${((end - y) * read).toFixed(1)}`).join()}|${this.annotationFill}`;
+		const key = `${thumbY} ${thumbEnd}|${boxes.map(([y, end, above, below, whole]) => `${y.toFixed(2)} ${end.toFixed(2)} ${above < 1 ? 0 : ((end - y) * above / whole).toFixed(1)} ${below < 1 ? 0 : ((end - y) * below / whole).toFixed(1)} ${whole - above - below < 1 ? 0 : 1}`).join()}|${this.annotationFill}`;
 		if (key === this.viewKey) return;
 		this.viewKey = key;
 		// the thumb's paint: one bar in one colour
@@ -516,25 +516,51 @@ export class OverviewRuler<LAnnotation, Caret> {
 		bar.setAttribute("y", `${thumbY}`);
 		bar.setAttribute("height", `${thumbHeight}`);
 		this.view!.replaceChildren(bar);
-		// a box: the bar's colour, pale inside, with a line of 1 px around it
-		this.boxes!.replaceChildren(...boxes.flatMap(([y, end, read]) => {
-			const rect = document.createElementNS(SVG_NS, "rect");
-			rect.setAttribute("x", `${THREAD_X + 0.5}`);
-			rect.setAttribute("width", `${THREAD_W - 1}`);
-			rect.setAttribute("y", (y + 0.5).toFixed(2));
-			rect.setAttribute("height", Math.max(1, end - y - 1).toFixed(2));
-			rect.setAttribute("fill", this.annotationFill);
-			rect.setAttribute("fill-opacity", "0.3");
-			rect.setAttribute("stroke", this.annotationFill);
-			if ((end - y) * read < 0.5) return [rect];
-			const above = document.createElementNS(SVG_NS, "rect");  // the part of the card that is above the view
-			above.dataset.read = "";
-			above.setAttribute("x", `${THREAD_X}`);
-			above.setAttribute("width", `${THREAD_W}`);
-			above.setAttribute("y", y.toFixed(2));
-			above.setAttribute("height", ((end - y) * read).toFixed(1));
-			above.setAttribute("fill", this.annotationFill);
-			return [rect, above];
+		// A box is a <g> of one, two or three rects. The part of the card that is in the view: the bar's colour, as wide as the bar, with no line around it: the bar
+		// of a folded thread and the part in view of an open one have one colour, and this part is a bar's height at least (the user, 2026-11-27). The parts of
+		// the card above the view (data-read) and under its end (data-below): a line of 1 px around a pale inside, the whole at 30 % (fainter, not darker: the
+		// user, 2026-11-27). A faint part shows while 1 px or more of the card is out of the view on its side, 2 px long at least when the box has the room: the
+		// box says "the card's end is in the view" only when it is. A card with nothing in the view: one faint rect
+		this.boxes!.replaceChildren(...boxes.map(([y, end, above, below, whole]) => {
+			const length = end - y, group = document.createElementNS(SVG_NS, "g");
+			const faint = (from: number, to: number, name: "read" | "below") => {
+				const rect = document.createElementNS(SVG_NS, "rect");
+				rect.dataset[name] = "";
+				rect.setAttribute("x", `${THREAD_X + 0.5}`);
+				rect.setAttribute("width", `${THREAD_W - 1}`);
+				rect.setAttribute("y", (from + 0.5).toFixed(2));
+				rect.setAttribute("height", Math.max(0.01, to - from - 1).toFixed(2));
+				rect.setAttribute("fill", this.annotationFill);
+				rect.setAttribute("fill-opacity", "0.3");
+				rect.setAttribute("stroke", this.annotationFill);
+				rect.setAttribute("opacity", "0.3");
+				return rect;
+			};
+			if (whole - above - below < 1) {
+				group.append(faint(y, end, above >= below ? "read" : "below"));
+				return group;
+			}
+			const room = length - FLAT_H, least = Math.min(2, room / ((above < 1 ? 0 : 1) + (below < 1 ? 0 : 1) || 1));  // room: what the faint parts can have
+			const leastTop = above < 1 ? 0 : least, leastBottom = below < 1 ? 0 : least;
+			let top = above < 1 ? 0 : Math.max(least, length * above / whole), bottom = below < 1 ? 0 : Math.max(least, length * below / whole);
+			const over = top + bottom - room, spare = top - leastTop + bottom - leastBottom;
+			if (over > 0 && spare > 0) {  // the part in view keeps a bar's height: the faint parts give it, each from what it has over its least length
+				const share = Math.min(1, over / spare);
+				top -= (top - leastTop) * share;
+				bottom -= (bottom - leastBottom) * share;
+			}
+			if (top < 1) top = 0;
+			if (bottom < 1) bottom = 0;
+			const inView = document.createElementNS(SVG_NS, "rect");
+			inView.setAttribute("x", `${THREAD_X}`);
+			inView.setAttribute("width", `${THREAD_W}`);
+			inView.setAttribute("y", (y + top).toFixed(2));
+			inView.setAttribute("height", (length - top - bottom).toFixed(2));
+			inView.setAttribute("fill", this.annotationFill);
+			if (top) group.append(faint(y, y + top, "read"));
+			group.append(inView);
+			if (bottom) group.append(faint(end - bottom, end, "below"));
+			return group;
 		}));
 	}
 

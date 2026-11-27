@@ -114,6 +114,13 @@ export class StickyAnnotationContext<LAnnotation, Caret> {
 		this.tops.clear();
 		this.pinned.clear();
 	}
+	// For the overview ruler: the bottom of the rows that stick over the annotation whose end is cardEnd (logical content coordinates, 2 px of tolerance:
+	// the ruler has the end from the measured heights), while they stick at this scroll. Scrollport coordinates: the annotation's part above this place is
+	// under the stuck rows. undefined: no rows stick over that annotation. From the last update: no layout read
+	stackBottomFor(scrollTop: number, cardEnd: number): number | undefined {
+		for (const pin of this.pinned.values()) if (Math.abs(pin.cardEnd - cardEnd) <= 2 && scrollTop > pin.rowsTop - pin.tops[0] && scrollTop < pin.cardEnd) return pin.stackBottom;
+		return undefined;
+	}
 	// For the overview ruler: the own top of the first context row in the scrollport that sticks at the top at this scroll (the view is in its
 	// annotation: the first row is above its sticky place, and the annotation's end has not passed the scrollport's top), the highest when several,
 	// or undefined. The rows leave with the annotation's end, 1 px per px of scroll from the moment it reaches the stack's bottom (the leave

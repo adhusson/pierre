@@ -278,6 +278,7 @@ export class VirtualizedFileDiff<
   // baseline order, built again when a measurement changes (heightVersion): the thumb's mapping walks these rows, not every row.
   private overviewRowTops: { tops: number[]; heights: number[] } | undefined;
   private overviewDeltas: { version: number; rows: { top: number; rowHeight: number; delta: number; annotation: number }[] } | undefined;
+  private overviewCards?: { version: number; fileAnnotation: number; cards: { row: number; top: number; height: number }[] };
   private heightVersion = 0;
   // Per line index, the measured height of the annotation rows under the line (a thread card): the part of the line's height delta that is not its wrap
   private annotationHeights = new Map<number, number>();
@@ -701,7 +702,7 @@ export class VirtualizedFileDiff<
       { codeHeight, extraHeight, annotationHeight, hasMetadata },
     ] of rows) {
       // The annotation rows' part of the row's delta, for the overview ruler's
-      // thumb (getOverviewExtras).
+      // boxes (getOverviewCards).
       if ((this.annotationHeights.get(lineIndex) ?? 0) !== annotationHeight) {
         if (annotationHeight === 0) {
           this.annotationHeights.delete(lineIndex);
@@ -938,30 +939,6 @@ export class VirtualizedFileDiff<
     return Math.min(estHeight, Math.max(0, localY - deltaSum));
   }
 
-  // For the overview ruler's thumb: the parts of the item-local measured range from..to that have no height in baseline row space, in order. A row measured taller than
-  // its baseline has its own height first, then the extra rows of its wrap, then its annotation rows (a thread card); the file annotation is under the file header.
-  // -> per part, its measured top and height (cut to the range), and whether it is annotation rows; for annotation rows, row: the baseline top of their row (the
-  // file annotation: the file header's end), which is the top of that row's thread mark (getOverviewRulerThreads). above, whole: the height of the part's rows
-  // that is above the range, and their whole height (not cut)
-  public getOverviewExtras(from: number, to: number): { top: number; height: number; annotation: boolean; row?: number; above: number; whole: number }[] {
-    const parts: { top: number; height: number; annotation: boolean; row?: number; above: number; whole: number }[] = [];
-    const add = (top: number, end: number, annotation: boolean, row?: number) => {
-      const start = Math.max(top, from), stop = Math.min(end, to);
-      if (stop > start) parts.push({ top: start, height: stop - start, annotation, row, above: start - top, whole: end - top });
-    };
-    const headerRegion = getVirtualFileHeaderRegion(this.metrics, Boolean(this.options.disableFileHeader));
-    add(headerRegion, headerRegion + this.cache.fileAnnotationHeight, true, headerRegion);
-    let deltaSum = this.cache.fileAnnotationHeight;
-    for (const { top, rowHeight, delta, annotation } of this.getOverviewDeltas()) {
-      const extraTop = top + deltaSum + rowHeight;
-      if (extraTop >= to) break;
-      add(extraTop, extraTop + delta - annotation, false);
-      add(extraTop + delta - annotation, extraTop + delta, true, top);
-      deltaSum += delta;
-    }
-    return parts;
-  }
-
   // The inverse of mapMeasuredToEstimated (the overview ruler's drag used it; its drags follow the pointer in scroll space now): the item-local measured Y offset of a baseline
   // offset. mapMeasuredToEstimated gives one baseline offset to all of a tall thread or wrap (the bottom of its row); this gives
   // the top of that thread or wrap, so a drag jumps over it.
@@ -989,6 +966,25 @@ export class VirtualizedFileDiff<
       if (localY < top + rowHeight) found = last;
     }, () => {});
     return found ?? last;
+  }
+
+  // For the overview ruler's boxes: the annotation rows of the item that have a height (the thread cards; the file annotation is under the file header), in
+  // order, from the measured heights. -> per card, row: the baseline top of its row (the top of that row's thread mark, getOverviewRulerThreads), top and
+  // height: its measured place in the item. A folded thread is a card of 1 px. Kept while no height changes: the ruler reads it at each scroll
+  public getOverviewCards(): { row: number; top: number; height: number }[] {
+    const fileAnnotation = this.cache.fileAnnotationHeight;
+    if (this.overviewCards?.version !== this.heightVersion || this.overviewCards.fileAnnotation !== fileAnnotation) {
+      const cards: { row: number; top: number; height: number }[] = [];
+      const headerRegion = getVirtualFileHeaderRegion(this.metrics, Boolean(this.options.disableFileHeader));
+      if (fileAnnotation > 0) cards.push({ row: headerRegion, top: headerRegion, height: fileAnnotation });
+      let deltaSum = fileAnnotation;
+      for (const { top, rowHeight, delta, annotation } of this.getOverviewDeltas()) {
+        if (annotation > 0) cards.push({ row: top, top: top + deltaSum + rowHeight + delta - annotation, height: annotation });
+        deltaSum += delta;
+      }
+      this.overviewCards = { version: this.heightVersion, fileAnnotation, cards };
+    }
+    return this.overviewCards.cards;
   }
 
   private getOverviewDeltas(): { top: number; rowHeight: number; delta: number; annotation: number }[] {
