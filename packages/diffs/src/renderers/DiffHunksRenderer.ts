@@ -293,11 +293,16 @@ let preparing = false;
 // go first. Not scheduler.yield: Chrome runs its continuation before the
 // rendering, so while the queue had work (a search loads and tokenizes every
 // file of a PR) the page drew a frame only every 50-110 ms (measured
-// 2026-11-30, a diff of 19,000 lines).
+// 2026-11-30, a diff of 19,000 lines). The port closes at its message: Chrome
+// keeps the two ports of a channel that stays open until the page goes (2,000
+// pauses left 4,000 ports after a garbage collection; none with the close).
 function yieldToPage(): Promise<void> {
   return new Promise((resolve) => {
     const channel = new MessageChannel();
-    channel.port1.onmessage = () => resolve();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      resolve();
+    };
     channel.port2.postMessage(null);
   });
 }
