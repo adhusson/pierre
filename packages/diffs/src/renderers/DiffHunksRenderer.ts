@@ -289,12 +289,12 @@ const SLICE_MS = 8;
 const prepareJobs: PrepareJob[] = [];
 let preparing = false;
 
-// A new task: pending input and rendering go first, and the continuation goes
-// before other tasks of the same priority (scheduler.yield: Chrome 129, Firefox
-// 142). Without it, a MessageChannel message: a task with no clamp.
+// A new task, a MessageChannel message (no clamp): pending input and rendering
+// go first. Not scheduler.yield: Chrome runs its continuation before the
+// rendering, so while the queue had work (a search loads and tokenizes every
+// file of a PR) the page drew a frame only every 50-110 ms (measured
+// 2026-11-30, a diff of 19,000 lines).
 function yieldToPage(): Promise<void> {
-  const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
-  if (scheduler?.yield) return scheduler.yield();
   return new Promise((resolve) => {
     const channel = new MessageChannel();
     channel.port1.onmessage = () => resolve();
